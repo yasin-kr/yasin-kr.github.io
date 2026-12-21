@@ -1,0 +1,80 @@
+name: VITRA · Web yayını
+
+on:
+  push:
+    branches: [main]
+    paths: ['vitra-*.zip', 'SHA256SUMS', '.github/workflows/pages.yml']
+  workflow_dispatch:
+    inputs:
+      preview:
+        type: boolean
+        description: Geçiş kontrolü için ikinci adresi aç
+        default: false
+
+permissions:
+  contents: read
+
+concurrency:
+  group: pages
+  cancel-in-progress: false
+
+jobs:
+  prepare:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - name: Paketleri doğrula ve yalnızca web oyununu hazırla
+        run: |
+          sha256sum --strict --check SHA256SUMS
+          python3 - <<'PY'
+          from pathlib import Path
+          import json, re, zipfile
+          site = Path('_site')
+          root = site / 'vitra'
+          archives = [f'vitra-{i}.zip' for i in range(1, 4)]
+          assert {line.split()[1].lstrip('*') for line in Path('SHA256SUMS').read_text().splitlines()} == set(archives)
+          for archive in archives:
+              with zipfile.ZipFile(archive) as bundle:
+                  for entry in bundle.infolist():
+                      key = entry.filename
+                      path = root / key
+                      assert re.fullmatch(r'[A-Za-z0-9_.-]+(?:/[A-Za-z0-9_.-]+)*', key), key
+                      assert not any(part.startswith('.') for part in key.split('/')), key
+                      assert path.suffix in {'.html','.js','.css','.woff2','.txt','.webmanifest','.webp','.wav','.json','.png'}, key
+                      assert not path.exists(), key
+                      path.parent.mkdir(exist_ok=True, parents=True)
+                      path.write_bytes(bundle.read(entry))
+          for key in ('index.html', 'sw.js', 'koi-180.png', 'vitra.webmanifest', 'weekly/index.json'):
+              assert (root / key).stat().st_size > 0, key
+          assert json.loads((root / 'vitra.webmanifest').read_text())['name'] == 'VITRA'
+          for week in json.loads((root / 'weekly/index.json').read_text()):
+              assert (root / 'weekly' / (week['id'] + '.webp')).is_file()
+          PY
+          cat > _site/index.html <<'HTML'
+          <!doctype html><html lang="tr"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="robots" content="noindex"><title>VITRA</title>
+          <style>body{display:grid;place-items:center;margin:0;min-height:100svh;background:#032127}a{font:2rem Georgia,serif;letter-spacing:.2em;color:#ffe1a7;text-align:center;text-decoration:none}img{display:block;margin:0 auto 1rem;border-radius:22%}</style>
+          <a href="./vitra/"><img alt="" width="112" height="112" src="./vitra/koi-180.png">VITRA</a></html>
+          HTML
+      - name: Geçici kontrol adresini hazırla
+        if: inputs.preview || github.run_number == 1
+        run: cp -r _site/vitra _site/vitra-oyun
+      - uses: actions/upload-pages-artifact@v4
+        with:
+          path: _site
+  deploy:
+    needs: prepare
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.publish.outputs.page_url }}vitra/
+    steps:
+      - id: publish
+        uses: actions/deploy-pages@v4
